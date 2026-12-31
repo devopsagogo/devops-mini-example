@@ -1,0 +1,35 @@
+name: ci
+
+# The verification half of the loop: every push must prove the
+# service's tests pass and the baseline playbook parses, before
+# anything is allowed to deploy.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the status_check test suite
+        run: python -m unittest discover -s service/tests -v
+
+  syntax:
+    name: playbook syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ansible
+        run: pip install ansible-core
+      - name: Syntax-check the twin baseline playbook
+        working-directory: ansible
+        run: ansible-playbook -i inventory.example.ini --syntax-check twin-baseline.yml
