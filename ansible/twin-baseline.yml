@@ -1,0 +1,158 @@
+---
+# twin-baseline (public edition) - a private bench twin's baseline, as code.
+#
+# This is the published, templated edition of the playbook that runs a
+# real bench environment. Every identifier - account home, directory
+# names, host, gate file - is a variable. The running copy supplies the
+# real values through the inventory and extra vars; nothing real is
+# committed here.
+#
+# Every task is idempotent by construction: on a converged system the
+# whole play reports changed=0.
+#
+# One deliberate difference from a naive baseline: the gate file's
+# contents are NOT managed or published by this edition. Access-control
+# internals are a disclosure risk, so the play verifies the gate file's
+# presence and permissions, and proves its behaviour live in the
+# closing checks (a stranger is refused, 401, with the baseline
+# security headers), instead of printing its rules.
+
+- name: Bench twin baseline (public edition)
+  hosts: twin
+  gather_facts: false
+
+  vars:
+    account_home: "<account-home>"
+    app_dir: "<app-dir>"
+    web_root: "<web-root>"
+    app_root: "{{ account_home }}/{{ app_dir }}"
+    docroot: "{{ account_home }}/{{ web_root }}"
+    twin_url: "https://<twin-host>"
+    gate_password_file: "{{ account_home }}/private/<gate-password-file>"
+    storage_dirs:
+      - storage
+      - storage/app
+      - storage/app/private
+      - storage/app/public
+      - storage/framework
+      - storage/framework/cache
+      - storage/framework/sessions
+      - storage/framework/views
+      - storage/logs
+      - bootstrap/cache
+
+  tasks:
+    # ---------------------------------------------------------------
+    # Directories and permissions
+    # ---------------------------------------------------------------
+    - name: App root directory present, owner-only traversal (0750)
+      ansible.builtin.file:
+        path: "{{ app_root }}"
+        state: directory
+        mode: "0750"
+
+    - name: Docroot directory present, owner-only traversal (0750)
+      ansible.builtin.file:
+        path: "{{ docroot }}"
+        state: directory
+        mode: "0750"
+
+    - name: Storage and cache tree present (0755)
+      ansible.builtin.file:
+        path: "{{ app_root }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ storage_dirs }}"
+
+    # ---------------------------------------------------------------
+    # Secrets and gate credentials: presence + permissions only.
+    # Contents are never read, copied or printed by this playbook.
+    # ---------------------------------------------------------------
+    - name: App secrets file present, owner-only (0600), contents untouched
+      ansible.builtin.file:
+        path: "{{ app_root }}/.env"
+        state: file
+        mode: "0600"
+
+    - name: Gate password file present
+      ansible.builtin.stat:
+        path: "{{ gate_password_file }}"
+      register: gate_password_file_stat
+
+    - name: Gate password file must exist
+      ansible.builtin.assert:
+        that:
+          - gate_password_file_stat.stat.exists
+        fail_msg: "Gate password file is missing - the twin gate baseline is broken."
+
+    # ---------------------------------------------------------------
+    # Gate file: presence + permissions only in this public edition
+    # (see the header note). Its behaviour is proven by the closing
+    # HTTP checks, not by publishing its contents.
+    # ---------------------------------------------------------------
+    - name: Gate file present with baseline permissions (0644), contents unmanaged
+      ansible.builtin.file:
+        path: "{{ docroot }}/.htaccess"
+        state: file
+        mode: "0644"
+
+    # ---------------------------------------------------------------
+    # Docroot baseline files, content-managed against the codified
+    # copies shipped with this playbook.
+    # ---------------------------------------------------------------
+    - name: Docroot front-controller bridge matches the codified baseline
+      ansible.builtin.template:
+        src: templates/front-controller.php.j2
+        dest: "{{ docroot }}/index.php"
+        mode: "0644"
+
+    - name: Docroot robots file matches the codified baseline
+      ansible.builtin.copy:
+        src: files/robots.txt
+        dest: "{{ docroot }}/robots.txt"
+        mode: "0644"
+
+    # ---------------------------------------------------------------
+    # App public baseline files: presence only.
+    # ---------------------------------------------------------------
+    - name: App public baseline files present
+      ansible.builtin.stat:
+        path: "{{ app_root }}/public/{{ item }}"
+      loop:
+        - index.php
+        - .htaccess
+        - robots.txt
+        - favicon.ico
+        - og-logo.png
+      register: app_public_files
+
+    - name: Every app public baseline file must exist
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Missing app public baseline file: {{ item.item }}"
+      loop: "{{ app_public_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # ---------------------------------------------------------------
+    # Verification over HTTP, from the controller: the gate must
+    # refuse strangers and answer with the baseline security headers.
+    # ---------------------------------------------------------------
+    - name: Gated root refuses strangers (401, Basic challenge)
+      ansible.builtin.uri:
+        url: "{{ twin_url }}/"
+        method: GET
+        status_code: 401
+        return_content: false
+      delegate_to: localhost
+      register: gate_check
+
+    - name: Gate response carries the baseline security headers
+      ansible.builtin.assert:
+        that:
+          - "'Basic' in gate_check.www_authenticate"
+          - "'no-store' in gate_check.cache_control"
+          - "gate_check.x_content_type_options == 'nosniff'"
+          - "gate_check.x_frame_options == 'SAMEORIGIN'"
+        fail_msg: "Gate response headers drifted from the baseline."
