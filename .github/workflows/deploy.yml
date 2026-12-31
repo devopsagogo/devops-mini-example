@@ -1,0 +1,62 @@
+name: deploy-twin-baseline
+
+# The delivery half of the loop. Manually triggered only: a human
+# decides when the baseline is applied. The job applies the public
+# edition of the twin-baseline playbook to the bench twin, using a
+# dedicated, revocable SSH key that exists for this demo alone, then
+# verifies the result with the repo's own status_check probe.
+#
+# Required repository secrets (never committed):
+#   DEMO_DEPLOY_KEY        private half of the dedicated demo key
+#   DEMO_TWIN_HOST         bench host (IP or hostname)
+#   DEMO_TWIN_USER         SSH user on the bench host
+#   DEMO_ACCOUNT_HOME      account home directory on the bench host
+#   DEMO_APP_DIR           app directory name under the account home
+#   DEMO_WEB_ROOT          web root path under the account home
+#   DEMO_TWIN_URL          public URL of the gated bench
+#   DEMO_GATE_PASSWORD_FILE  path of the gate password file
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: apply baseline to the bench twin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ansible
+        run: pip install ansible-core
+      - name: Install the dedicated demo key
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.DEMO_DEPLOY_KEY }}" > ~/.ssh/demo_key
+          chmod 600 ~/.ssh/demo_key
+          ssh-keyscan -H "${{ secrets.DEMO_TWIN_HOST }}" >> ~/.ssh/known_hosts
+      - name: Write the private inventory
+        working-directory: ansible
+        run: |
+          cat > inventory.ini <<EOF
+          [twin]
+          twin-bench ansible_host=${{ secrets.DEMO_TWIN_HOST }} ansible_user=${{ secrets.DEMO_TWIN_USER }} ansible_ssh_private_key_file=${HOME}/.ssh/demo_key ansible_python_interpreter=/usr/bin/python3
+          EOF
+      - name: Apply the baseline playbook
+        working-directory: ansible
+        run: >
+          ansible-playbook -i inventory.ini twin-baseline.yml
+          -e account_home="${{ secrets.DEMO_ACCOUNT_HOME }}"
+          -e app_dir="${{ secrets.DEMO_APP_DIR }}"
+          -e web_root="${{ secrets.DEMO_WEB_ROOT }}"
+          -e twin_url="${{ secrets.DEMO_TWIN_URL }}"
+          -e gate_password_file="${{ secrets.DEMO_GATE_PASSWORD_FILE }}"
+      - name: Verify with status_check (gate refuses strangers, headers intact)
+        run: >
+          python service/status_check.py "${{ secrets.DEMO_TWIN_URL }}/"
+          --expect-status 401
+          --expect-header cache-control=no-store
+          --expect-header www-authenticate=Basic
+          --expect-header x-content-type-options=nosniff
+          --expect-header x-frame-options=SAMEORIGIN
